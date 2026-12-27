@@ -5,6 +5,9 @@ import { fireEntity, moveCover, toggleEntity, readNumber, setNumber } from './en
 import { heightUnit, formatHeight } from './units';
 import { styles } from './styles';
 
+// Longer than a desk needs to wake up and start moving
+const NO_MOVE_MS = 10_000;
+
 @customElement('desk-card')
 export class DeskCard extends LitElement {
   private _hass: any;
@@ -29,6 +32,8 @@ export class DeskCard extends LitElement {
   // _shownHeight.
   @state() private _dragValue: number | null = null;
   private _dragging = false;
+  // Runs while a target or arrow is shown; every height change restarts it. See _watchMove.
+  private _moveTimer?: ReturnType<typeof setTimeout>;
   // Digest of each preset entity's state, name and icon — read straight off _hass
   // (not reactive) to render the preset buttons, so we request a re-render only
   // when the digest changes. (Height comes from the reactive config, not here.)
@@ -61,7 +66,9 @@ export class DeskCard extends LitElement {
     if (!hass || !this._config) return;
     const c = this._config;
 
+    const prevHeight = this._height;
     this._height = readNumber(hass, c.height_sensor);
+    if (this._height !== prevHeight && (this._dragValue !== null || this._held !== 'none')) this._watchMove();
     // Drop the committed drag target once the desk has reached it (within 1 unit).
     if (this._dragValue !== null && !this._dragging && this._height !== null && Math.abs(this._height - this._dragValue) < 1) {
       this._dragValue = null;
@@ -361,6 +368,7 @@ export class DeskCard extends LitElement {
     if (this._childLock) return;
     this._held = dir; // latch the highlight; see _held for when it is cleared
     this._dragValue = null; // the manual move replaces the bar target
+    this._watchMove();
     moveCover(this._hass, this._config!.cover_entity, dir);
   }
 
@@ -402,8 +410,22 @@ export class DeskCard extends LitElement {
     if (!this._dragging) return;
     this._dragging = false;
     // Commit the target; _dragValue stays as the preview until the desk arrives or stops.
-    if (this._dragValue !== null) setNumber(this._hass, this._config!.set_height_entity!, this._dragValue);
+    if (this._dragValue !== null) {
+      setNumber(this._hass, this._config!.set_height_entity!, this._dragValue);
+      this._watchMove();
+    }
   };
+
+  // Height unchanged for a while after a command: the desk isn't moving (command
+  // refused, controller offline), so stop showing the target and the arrow.
+  private _watchMove(): void {
+    clearTimeout(this._moveTimer);
+    this._moveTimer = setTimeout(() => {
+      if (!this._dragging) this._dragValue = null;
+      // Hold mode keeps it: releasing the button must still send stop.
+      if (!this._config?.hold_to_move) this._held = 'none';
+    }, NO_MOVE_MS);
+  }
 
   private _onBarCancel = (): void => {
     if (!this._dragging) return;
